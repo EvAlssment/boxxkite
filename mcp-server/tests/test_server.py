@@ -153,6 +153,23 @@ async def test_create_sandbox_without_label_sends_empty_body():
     assert "sess-2" in result
 
 
+async def test_create_sandbox_with_count_above_one_returns_every_id():
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert json.loads(request.content) == {"count": 2}
+        return httpx.Response(
+            201,
+            json=[
+                {"id": "sess-1", "status": "active"},
+                {"id": "sess-2", "status": "active"},
+            ],
+        )
+
+    server = build_server(_client_with(handler))
+    result = _text(await _call(server, "create_sandbox", {"count": 2}))
+    assert "sess-1" in result
+    assert "sess-2" in result
+
+
 async def test_create_sandbox_surfaces_api_error_as_text_not_exception():
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(
