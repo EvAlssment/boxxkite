@@ -102,7 +102,7 @@ def create_handoff_sandbox(
         label=label or f"handoff-{session.tool}-{session.session_id}",
         lifetime_minutes=lifetime_minutes,
     )
-    sandbox_id = sandbox["session_id"]
+    sandbox_id = sandbox["id"]
     logger.info("Provisioned sandbox %s for %s session %s", sandbox_id, session.tool, session.session_id)
 
     credential_path = None

@@ -71,7 +71,7 @@ class FakeHttpAndWs:
         if method == "POST" and path == "/v1/sandboxes":
             self._sandbox_counter += 1
             sandbox_id = f"sandbox-{self._sandbox_counter}"
-            return httpx.Response(200, json={"session_id": sandbox_id})
+            return httpx.Response(200, json={"id": sandbox_id, "status": "active"})
 
         if method == "POST" and path.endswith("/files"):
             body = json.loads(request.content)
