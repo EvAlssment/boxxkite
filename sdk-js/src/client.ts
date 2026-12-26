@@ -341,6 +341,12 @@ async function* readBodyAsText(body: ReadableStream<Uint8Array>): AsyncGenerator
       yield decoder.decode(value, { stream: true });
     }
   } finally {
+    try {
+      await reader.cancel();
+    } catch {
+      // The stream may already be errored or closed; releasing the lock is
+      // still enough to unwind this generator.
+    }
     reader.releaseLock();
   }
 }
