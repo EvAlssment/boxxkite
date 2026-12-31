@@ -26,7 +26,7 @@ class FakeBoxxkiteClient:
 
     def create_sandbox(self, *, label=None, lifetime_minutes=None, **_kwargs):
         self.created.append({"label": label, "lifetime_minutes": lifetime_minutes})
-        return {"session_id": "sandbox-123"}
+        return {"id": "sandbox-123", "status": "active"}
 
     def file_create(self, session_id: str, path: str, content: str, **_kwargs) -> dict:
         self.files_created.append((session_id, path, content))
