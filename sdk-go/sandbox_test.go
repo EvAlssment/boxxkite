@@ -23,7 +23,7 @@ func TestCreateSandbox_SendsExactRequestBody(t *testing.T) {
 			"size":                 "medium",
 			"storage_gb":           float64(20),
 			"lifetime_minutes":     float64(120),
-			"count":                float64(3),
+			"count":                float64(1),
 			"secret_names":         []any{"prod-stripe"},
 			"mcp_connection_names": []any{"slack-conn"},
 			"volume_mounts":        map[string]any{"vol-1": "/data"},
@@ -54,7 +54,7 @@ func TestCreateSandbox_SendsExactRequestBody(t *testing.T) {
 		Size:               Ptr("medium"),
 		StorageGB:          Ptr(20.0),
 		LifetimeMinutes:    Ptr(120),
-		Count:              Ptr(3),
+		Count:              Ptr(1),
 		SecretNames:        []string{"prod-stripe"},
 		MCPConnectionNames: []string{"slack-conn"},
 		VolumeMounts:       map[string]string{"vol-1": "/data"},
@@ -84,6 +84,30 @@ func TestCreateSandbox_OmitsUnsetOptionalFields(t *testing.T) {
 
 	if _, err := client.CreateSandbox(context.Background(), CreateSandboxRequest{}); err != nil {
 		t.Fatalf("CreateSandbox: %v", err)
+	}
+}
+
+func TestCreateSandbox_RejectsMismatchedCountBeforePost(t *testing.T) {
+	client, closeServer := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+	})
+	defer closeServer()
+
+	ctx := context.Background()
+	batch := CreateSandboxRequest{Count: Ptr(2)}
+	if _, err := client.CreateSandbox(ctx, batch); err == nil {
+		t.Error("CreateSandbox accepted a batch")
+	}
+	if err := client.WithSandbox(ctx, batch, func(*Session) error {
+		t.Error("WithSandbox invoked the callback for a batch")
+		return nil
+	}); err == nil {
+		t.Error("WithSandbox accepted a batch")
+	}
+	for _, req := range []CreateSandboxRequest{{}, {Count: Ptr(1)}} {
+		if _, err := client.CreateSandboxes(ctx, req); err == nil {
+			t.Error("CreateSandboxes accepted a single sandbox")
+		}
 	}
 }
 

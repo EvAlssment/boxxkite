@@ -157,7 +157,7 @@ def build_server(client: BoxxkiteClient) -> FastMCP:
         volume_mounts: dict[str, str] | None = None,
         gpu_count: int | None = None,
     ) -> str:
-        """Create a new boxxkite sandbox and return its session id and status.
+        """Create one or more boxxkite sandboxes and return each session id and status.
         Call this before any other sandbox tool -- every other tool needs the
         session_id this returns.
 
@@ -209,7 +209,11 @@ def build_server(client: BoxxkiteClient) -> FastMCP:
             return _describe_api_error("creating sandbox", exc)
         except BoxxkiteConnectionError as exc:
             return _describe_connection_error("creating sandbox", exc)
-        return f"Created sandbox {result['id']} (status: {result.get('status', 'unknown')})"
+        created = result if isinstance(result, list) else [result]
+        return "\n".join(
+            f"Created sandbox {sandbox['id']} (status: {sandbox.get('status', 'unknown')})"
+            for sandbox in created
+        )
 
     @mcp.tool()
     def destroy_sandbox(session_id: str) -> str:

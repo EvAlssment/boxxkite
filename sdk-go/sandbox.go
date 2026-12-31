@@ -72,12 +72,12 @@ type Sandbox struct {
 	Usage       *Usage              `json:"usage,omitempty"`
 }
 
-// CreateSandbox creates a new sandbox session (POST /v1/sandboxes), or a
-// batch of sandbox sessions when req.Count is greater than 1. Each session
-// in a batch is created and limit-checked one at a time, so a later item
-// can still fail the concurrent-sandbox or monthly-usage cap even if
-// earlier items succeeded -- see CreateSandboxes for the batch form.
+// CreateSandbox creates one sandbox session (POST /v1/sandboxes).
+// Leave req.Count unset or set it to 1. For a batch, use CreateSandboxes.
 func (c *Client) CreateSandbox(ctx context.Context, req CreateSandboxRequest) (*Sandbox, error) {
+	if req.Count != nil && *req.Count > 1 {
+		return nil, fmt.Errorf("boxxkite: use CreateSandboxes for Count greater than 1")
+	}
 	var out Sandbox
 	if err := c.doJSON(ctx, "POST", "/v1/sandboxes", req, &out, nil); err != nil {
 		return nil, err
@@ -89,7 +89,12 @@ func (c *Client) CreateSandbox(ctx context.Context, req CreateSandboxRequest) (*
 // (POST /v1/sandboxes with req.Count > 1) and decodes the resulting array
 // response. Use CreateSandbox instead for the common req.Count == 1 (or
 // unset) case, which returns a single object rather than an array.
+// Each session is created and limit-checked one at a time, so a later
+// item can still fail a limit check even if earlier items succeeded.
 func (c *Client) CreateSandboxes(ctx context.Context, req CreateSandboxRequest) ([]Sandbox, error) {
+	if req.Count == nil || *req.Count == 1 {
+		return nil, fmt.Errorf("boxxkite: use CreateSandbox when Count is unset or 1")
+	}
 	var out []Sandbox
 	if err := c.doJSON(ctx, "POST", "/v1/sandboxes", req, &out, nil); err != nil {
 		return nil, err
