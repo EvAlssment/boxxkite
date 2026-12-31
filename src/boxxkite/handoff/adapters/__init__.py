@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from ..core import HandoffAdapter
 from .claude_code import ClaudeCodeAdapter
+from .cline import ClineAdapter
 from .codex import CodexAdapter
 from .continue_cli import ContinueAdapter
 from .copilot import CopilotAdapter
@@ -34,4 +35,5 @@ register(GeminiAdapter)
 register(KimiAdapter)
 register(QwenAdapter)
 register(CopilotAdapter)
+register(ClineAdapter)
 register(ContinueAdapter)
