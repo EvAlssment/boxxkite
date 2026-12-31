@@ -12,6 +12,7 @@ from . import (
     cmd_audit,
     cmd_backup,
     cmd_config,
+    cmd_context,
     cmd_diagnostics,
     cmd_doctor,
     cmd_exec,
@@ -231,6 +232,17 @@ backup_app.command("create")(cli_error_boundary(cmd_backup.create))
 backup_app.command("inspect")(cli_error_boundary(cmd_backup.inspect))
 backup_app.command("restore")(cli_error_boundary(cmd_backup.restore))
 app.add_typer(backup_app, name="backup")
+
+context_app = typer.Typer(
+    help=(
+        "Read a local coding-agent session and print a portable context artifact for "
+        "starting a fresh session of another agent. Local-only: reads session files on "
+        "this machine and never contacts a hosted control-plane."
+    ),
+    no_args_is_help=True,
+)
+context_app.command("export")(cli_error_boundary(cmd_context.export))
+app.add_typer(context_app, name="context")
 
 app.command("doctor")(cli_error_boundary(cmd_doctor.doctor))
 app.command("up")(cli_error_boundary(cmd_up.up))

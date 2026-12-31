@@ -60,8 +60,9 @@ async def test_distinct_keys_are_independent(session_factory):
     assert count_b == 1
 
 
-async def test_different_windows_do_not_share_a_counter(session_factory):
+async def test_different_windows_do_not_share_a_counter(session_factory, monkeypatch):
     limiter = PostgresRateLimiter(session_factory)
+    monkeypatch.setattr("control_plane.rate_limit.time.time", lambda: 1_700_000_123)
 
     count_window_1 = await limiter.hit_and_count("bucket:key-3", window_seconds=60)
     # A distinct (much larger) window size maps to a distinct window_start,

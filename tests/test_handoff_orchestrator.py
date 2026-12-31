@@ -26,7 +26,7 @@ class FakeBoxxkiteClient:
 
     def create_sandbox(self, *, label=None, lifetime_minutes=None, **_kwargs):
         self.created.append({"label": label, "lifetime_minutes": lifetime_minutes})
-        return {"session_id": "sandbox-123"}
+        return {"id": "sandbox-123", "status": "active"}
 
     def file_create(self, session_id: str, path: str, content: str, **_kwargs) -> dict:
         self.files_created.append((session_id, path, content))
@@ -250,6 +250,30 @@ def test_create_handoff_sandbox_calls_cleanup_even_if_file_push_fails(
 
     with pytest.raises(RuntimeError, match="push failed"):
         create_handoff_sandbox(client, session)
+
+    assert cleanup_calls == ["cleaned"]
+
+
+def test_create_handoff_sandbox_calls_cleanup_even_if_sandbox_creation_fails(
+    session_file: Path,
+) -> None:
+    class FailingClient(FakeBoxxkiteClient):
+        def create_sandbox(self, **_kwargs) -> dict:
+            raise RuntimeError("quota exceeded")
+
+    cleanup_calls: list[str] = []
+    session = LocatedSession(
+        tool="continue",
+        session_id="ses1",
+        files=(SessionFile(local_path=session_file, sandbox_path="/workspace/x.json"),),
+        credential=None,
+        resume_command="cn --resume",
+        workdir="/workspace",
+        cleanup=lambda: cleanup_calls.append("cleaned"),
+    )
+
+    with pytest.raises(RuntimeError, match="quota exceeded"):
+        create_handoff_sandbox(FailingClient(), session)
 
     assert cleanup_calls == ["cleaned"]
 
