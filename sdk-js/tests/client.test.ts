@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { WebSocketServer } from "ws";
+import { WebSocket as NodeWebSocket, WebSocketServer } from "ws";
 
 import { BoxxkiteApiError, BoxxkiteClient, BoxxkiteConnectionError, SandboxSession } from "../src/index.js";
 
@@ -1303,6 +1303,57 @@ test("streamProcessOutput raises BoxxkiteApiError on an error status", async () 
   );
 });
 
+function openSseFetch(event: string): { fetchImpl: typeof fetch; wasCancelled: () => boolean } {
+  let cancelled = false;
+  const encoder = new TextEncoder();
+  const fetchImpl = (async () => {
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode(event));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
+  }) as unknown as typeof fetch;
+  return { fetchImpl, wasCancelled: () => cancelled };
+}
+
+test("breaking out of watch cancels the response stream", async () => {
+  const source = openSseFetch('data: {"operation":"exec","detail":{"command":"echo hi"}}\n\n');
+  const client = new BoxxkiteClient({
+    baseUrl: "https://cp.example.com",
+    apiKey: "bxk_live_test",
+    fetchImpl: source.fetchImpl,
+  });
+
+  for await (const entry of client.watch("sess-1")) {
+    assert.equal(entry.operation, "exec");
+    break;
+  }
+
+  assert.equal(source.wasCancelled(), true);
+});
+
+test("breaking out of streamProcessOutput cancels the response stream", async () => {
+  const source = openSseFetch(
+    'event: output\ndata: {"type":"output","stdout_chunk":"hi","next_offset":2,"truncated":false}\n\n',
+  );
+  const client = new BoxxkiteClient({
+    baseUrl: "https://cp.example.com",
+    apiKey: "bxk_live_test",
+    fetchImpl: source.fetchImpl,
+  });
+
+  for await (const event of client.streamProcessOutput("sess-1", "proc-1")) {
+    assert.equal(event.type, "output");
+    break;
+  }
+
+  assert.equal(source.wasCancelled(), true);
+});
+
 test("SandboxSession wraps ls/glob/grep/getLog", async () => {
   const client = clientWith(({ url }) => {
     const path = new URL(url).pathname;
@@ -1643,6 +1694,10 @@ test("SandboxSession.desktopTakeover delegates to the client", async () => {
   assert.equal((resolved as unknown as FakeWebSocket).url.includes("/v1/sandboxes/sess-1/desktop"), true);
 });
 
+// Node 22+ has a global WebSocket; on older Node the client needs one
+// passed in, so these wire-level tests use the `ws` package there.
+const realWebSocket = globalThis.WebSocket ?? (NodeWebSocket as unknown as typeof WebSocket);
+
 test("desktopTakeover sends and receives raw bytes against a real local WebSocket server", async () => {
   const wss = new WebSocketServer({ host: "localhost", port: 0 });
   const received: Buffer[] = [];
@@ -1664,6 +1719,7 @@ test("desktopTakeover sends and receives raw bytes against a real local WebSocke
       baseUrl: `http://localhost:${port}`,
       apiKey: "bxk_live_test",
       fetchImpl: fakeDesktopTokenFetch("real-ws-token"),
+      wsImpl: realWebSocket,
     });
     const socket = await client.desktopTakeover("sess-1");
 
@@ -1707,6 +1763,7 @@ test("takeover sends and receives raw bytes against a real local WebSocket serve
       baseUrl: `http://localhost:${port}`,
       apiKey: "bxk_live_test",
       fetchImpl: fakeTakeoverTokenFetch("real-ws-token"),
+      wsImpl: realWebSocket,
     });
     const socket = await client.takeover("sess-1");
 
