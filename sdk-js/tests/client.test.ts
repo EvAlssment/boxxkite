@@ -1303,6 +1303,57 @@ test("streamProcessOutput raises BoxxkiteApiError on an error status", async () 
   );
 });
 
+function openSseFetch(event: string): { fetchImpl: typeof fetch; wasCancelled: () => boolean } {
+  let cancelled = false;
+  const encoder = new TextEncoder();
+  const fetchImpl = (async () => {
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode(event));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
+  }) as unknown as typeof fetch;
+  return { fetchImpl, wasCancelled: () => cancelled };
+}
+
+test("breaking out of watch cancels the response stream", async () => {
+  const source = openSseFetch('data: {"operation":"exec","detail":{"command":"echo hi"}}\n\n');
+  const client = new BoxxkiteClient({
+    baseUrl: "https://cp.example.com",
+    apiKey: "bxk_live_test",
+    fetchImpl: source.fetchImpl,
+  });
+
+  for await (const entry of client.watch("sess-1")) {
+    assert.equal(entry.operation, "exec");
+    break;
+  }
+
+  assert.equal(source.wasCancelled(), true);
+});
+
+test("breaking out of streamProcessOutput cancels the response stream", async () => {
+  const source = openSseFetch(
+    'event: output\ndata: {"type":"output","stdout_chunk":"hi","next_offset":2,"truncated":false}\n\n',
+  );
+  const client = new BoxxkiteClient({
+    baseUrl: "https://cp.example.com",
+    apiKey: "bxk_live_test",
+    fetchImpl: source.fetchImpl,
+  });
+
+  for await (const event of client.streamProcessOutput("sess-1", "proc-1")) {
+    assert.equal(event.type, "output");
+    break;
+  }
+
+  assert.equal(source.wasCancelled(), true);
+});
+
 test("SandboxSession wraps ls/glob/grep/getLog", async () => {
   const client = clientWith(({ url }) => {
     const path = new URL(url).pathname;
