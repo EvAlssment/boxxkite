@@ -115,9 +115,13 @@ _STREAM_CHUNK = 1024 * 1024
 
 def _write_volume_tarball(source: Path, dest: Path) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
-    with tarfile.open(dest, "w:gz") as archive:
+    # Restore refuses link members, so never write one: symlinks are an error
+    # here, and dereference stores hardlinked files as regular copies.
+    with tarfile.open(dest, "w:gz", dereference=True) as archive:
         for path in sorted(source.rglob("*")):
-            if path.is_file() or path.is_symlink():
+            if path.is_symlink():
+                raise BackupError(f"Cannot back up symlink {path}: restore does not support links.")
+            if path.is_file():
                 archive.add(path, arcname=str(path.relative_to(source)))
 
 
@@ -150,7 +154,11 @@ def _extract_volume_tarball(tarball: Path, dest: Path) -> None:
 
 
 def _postgres_child_env_and_url(database_url: str) -> tuple[dict[str, str], str]:
-    """Move the URL password into ``PGPASSWORD`` so it is not in process argv."""
+    """Move the URL password into ``PGPASSWORD`` so it is not in process argv.
+
+    Also drops a SQLAlchemy ``+driver`` suffix (the control-plane's own
+    ``DATABASE_URL`` form), which libpq does not accept.
+    """
     parsed = urlparse(database_url)
     env: dict[str, str] = {}
     if parsed.password is not None:
@@ -160,7 +168,7 @@ def _postgres_child_env_and_url(database_url: str) -> tuple[dict[str, str], str]
     auth = f"{user}@" if user else ""
     port = f":{parsed.port}" if parsed.port is not None else ""
     safe_url = urlunparse(
-        (parsed.scheme, f"{auth}{host}{port}", parsed.path, parsed.params, parsed.query, parsed.fragment)
+        (parsed.scheme.split("+", 1)[0], f"{auth}{host}{port}", parsed.path, parsed.params, parsed.query, parsed.fragment)
     )
     return env, safe_url
 
@@ -206,24 +214,31 @@ def _run_psql_restore(database_url: str, dump_gz: Path, *, psql_bin: str) -> Non
         )
     env_extra, safe_url = _postgres_child_env_and_url(database_url)
     child_env = {**os.environ, **env_extra}
+    pipe_broken = False
     try:
-        proc = subprocess.Popen(
-            [psql_bin, "--no-password", "-v", "ON_ERROR_STOP=1", safe_url],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            env=child_env,
-        )
-        assert proc.stdin is not None
-        assert proc.stderr is not None
-        with gzip.open(dump_gz, "rb") as gz:
-            shutil.copyfileobj(gz, proc.stdin, length=_STREAM_CHUNK)
-        proc.stdin.close()
-        stderr = proc.stderr.read()
-        code = proc.wait()
+        # psql prints a line per statement: discard stdout and spool stderr to a
+        # file, or a full pipe would deadlock against the stdin copy below.
+        with tempfile.TemporaryFile() as stderr_file:
+            proc = subprocess.Popen(
+                [psql_bin, "--no-password", "-v", "ON_ERROR_STOP=1", safe_url],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=stderr_file,
+                env=child_env,
+            )
+            assert proc.stdin is not None
+            try:
+                with gzip.open(dump_gz, "rb") as gz:
+                    shutil.copyfileobj(gz, proc.stdin, length=_STREAM_CHUNK)
+                proc.stdin.close()
+            except BrokenPipeError:
+                pipe_broken = True  # psql quit early; its own stderr says why
+            code = proc.wait()
+            stderr_file.seek(0)
+            stderr = stderr_file.read()
     except OSError as exc:
         raise BackupError(f"Could not read {dump_gz}: {exc}") from exc
-    if code != 0:
+    if code != 0 or pipe_broken:
         err = stderr.decode("utf-8", errors="replace").strip() or f"exit {code}"
         raise BackupError(f"psql restore failed: {err}")
 
@@ -408,7 +423,6 @@ def restore_backup(
                 raise BackupError(
                     "Archive contains postgres.sql.gz but no --database-url was provided."
                 )
-            _run_psql_restore(database_url, root / POSTGRES_MEMBER, psql_bin=psql_bin)
 
         if manifest.volumes:
             if not volumes:
@@ -423,9 +437,11 @@ def restore_backup(
                     + ", ".join(missing)
                     + ". Pass --volume NAME=PATH for each."
                 )
-            for name in manifest.volumes:
-                member = root / VOLUMES_DIR / f"{name}.tar.gz"
-                _extract_volume_tarball(member, volumes[name])
+
+        if manifest.has_postgres:
+            _run_psql_restore(database_url, root / POSTGRES_MEMBER, psql_bin=psql_bin)
+        for name in manifest.volumes:
+            _extract_volume_tarball(root / VOLUMES_DIR / f"{name}.tar.gz", volumes[name])
 
         if not manifest.has_postgres and not manifest.volumes:
             raise BackupError("Archive contains nothing to restore.")

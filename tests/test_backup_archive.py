@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import gzip
 import json
+import subprocess
+import sys
 import tarfile
 from pathlib import Path
 
@@ -278,3 +280,98 @@ def test_run_pg_dump_hides_password_and_streams(tmp_path: Path, monkeypatch: pyt
     assert "super-secret" not in " ".join(captured["cmd"])
     with gzip.open(dest, "rb") as gz:
         assert gz.read() == b"SELECT 1;\n"
+
+
+def test_create_refuses_symlink_that_restore_would_reject(tmp_path: Path):
+    vol = _write_tree(tmp_path / "src", {"real.txt": "x"})
+    try:
+        (vol / "link.txt").symlink_to("real.txt")
+    except OSError:
+        pytest.skip("creating symlinks is not permitted on this machine")
+    archive = tmp_path / "backup.tar.gz"
+    with pytest.raises(BackupError, match="symlink"):
+        create_backup(archive, volume_paths={"uploads": vol})
+    assert not archive.exists()
+
+
+def test_hardlinked_files_roundtrip(tmp_path: Path):
+    vol = _write_tree(tmp_path / "src", {"a.txt": "same"})
+    (vol / "b.txt").hardlink_to(vol / "a.txt")
+    archive = create_backup(tmp_path / "backup.tar.gz", volume_paths={"uploads": vol})
+
+    dest = tmp_path / "dest"
+    restore_backup(archive, volume_paths={"uploads": dest})
+    assert (dest / "a.txt").read_text(encoding="utf-8") == "same"
+    assert (dest / "b.txt").read_text(encoding="utf-8") == "same"
+
+
+@pytest.mark.parametrize("volume_names", [[], ["other"]])
+def test_restore_checks_volume_destinations_before_touching_postgres(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, volume_names: list[str]
+):
+    from boxxkite.backup import archive as archive_mod
+
+    dump = tmp_path / "dump.sql"
+    dump.write_text("SELECT 1;\n", encoding="utf-8")
+    vol = _write_tree(tmp_path / "src", {"a.txt": "a"})
+    archive = create_backup(tmp_path / "backup.tar.gz", postgres_dump=dump, volume_paths={"uploads": vol})
+    restored: list[str] = []
+    monkeypatch.setattr(archive_mod, "_run_psql_restore", lambda url, *_a, **_k: restored.append(url))
+
+    with pytest.raises(BackupError, match="volume"):
+        restore_backup(
+            archive,
+            database_url="postgresql://localhost/boxxkite",
+            volume_paths={name: tmp_path / name for name in volume_names},
+            confirm_key_available=True,
+        )
+    assert restored == []
+
+
+def _fake_psql(monkeypatch: pytest.MonkeyPatch, script: str) -> None:
+    """Run ``script`` in a real child process in place of psql."""
+    from boxxkite.backup import archive as archive_mod
+
+    real_popen = subprocess.Popen
+    monkeypatch.setattr(archive_mod.shutil, "which", lambda _bin: "psql")
+    monkeypatch.setattr(
+        archive_mod.subprocess,
+        "Popen",
+        lambda _cmd, **kwargs: real_popen([sys.executable, "-c", script], **kwargs),
+    )
+
+
+def test_psql_restore_survives_more_output_than_a_pipe_holds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from boxxkite.backup.archive import _run_psql_restore
+
+    # The child gives up by itself, so a deadlock fails this test instead of hanging the suite.
+    _fake_psql(
+        monkeypatch,
+        "import os, sys, threading\n"
+        "threading.Timer(10, os._exit, (9,)).start()\n"
+        "sys.stdin.buffer.read()\n"
+        "sys.stdout.write('COPY 1\\n' * 100_000); sys.stdout.flush()\n"
+        "sys.stderr.write('NOTICE\\n' * 100_000); sys.stderr.flush()\n"
+        "os._exit(0)\n",
+    )
+    dump = tmp_path / "dump.sql.gz"
+    dump.write_bytes(gzip.compress(b"SELECT 1;\n"))
+    _run_psql_restore("postgresql://localhost/boxxkite", dump, psql_bin="psql")
+
+
+def test_psql_restore_reports_psql_error_when_it_exits_early(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from boxxkite.backup.archive import _run_psql_restore
+
+    _fake_psql(monkeypatch, "import sys; sys.stderr.write('relation exists'); sys.exit(3)")
+    dump = tmp_path / "dump.sql.gz"
+    dump.write_bytes(gzip.compress(b"x" * 8_000_000))
+    with pytest.raises(BackupError, match="psql restore failed: relation exists"):
+        _run_psql_restore("postgresql://localhost/boxxkite", dump, psql_bin="psql")
+
+
+def test_postgres_url_drops_sqlalchemy_driver():
+    from boxxkite.backup.archive import _postgres_child_env_and_url
+
+    env, url = _postgres_child_env_and_url("postgresql+asyncpg://alice:pw@localhost:5432/boxxkite")
+    assert env == {"PGPASSWORD": "pw"}
+    assert url == "postgresql://alice@localhost:5432/boxxkite"
