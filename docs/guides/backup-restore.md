@@ -53,6 +53,9 @@ boxxkite backup create --output ./backups/cp.tar.gz --postgres-dump /tmp/boxxkit
 `DATABASE_URL`, `SECRETS_KMS_BACKEND`, and `SECRETS_KMS_KEY_ID` are also read
 from the environment when the matching flags are omitted.
 
+Volumes that contain symlinks are refused at create time, because restore
+rejects link members. Hardlinked files are stored as separate copies.
+
 ## Inspect
 
 ```bash
