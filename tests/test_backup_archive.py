@@ -131,6 +131,23 @@ def test_checksum_mismatch_detected(tmp_path: Path):
         inspect_backup(evil)
 
 
+def test_rejects_path_traversal_in_manifest_member_digests(tmp_path: Path):
+    from boxxkite.backup.archive import BackupManifest, _sha256_file, _verify_member_digests
+
+    root = tmp_path / "extracted"
+    root.mkdir()
+    outside = tmp_path / "outside.txt"
+    outside.write_text("not an archive member", encoding="utf-8")
+    manifest = BackupManifest(
+        schema_version=1,
+        created_at_utc="2026-01-01T00-00-00Z",
+        members={"../outside.txt": _sha256_file(outside)},
+    )
+
+    with pytest.raises(BackupError, match="unsafe archive member path"):
+        _verify_member_digests(root, manifest)
+
+
 def test_rejects_path_traversal_in_volume_tarball(tmp_path: Path):
     # Build a hand-crafted archive with a traversal member under volumes/.
     staging = tmp_path / "staging"

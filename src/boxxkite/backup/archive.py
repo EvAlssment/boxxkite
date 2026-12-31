@@ -267,8 +267,14 @@ def _load_manifest(root: Path) -> BackupManifest:
 
 
 def _verify_member_digests(root: Path, manifest: BackupManifest) -> None:
+    root_resolved = root.resolve()
     for relative, expected in sorted(manifest.members.items()):
-        path = root / relative
+        member = Path(relative)
+        if member.is_absolute() or ".." in member.parts:
+            raise BackupError(f"Refusing unsafe archive member path: {relative!r}")
+        path = (root / member).resolve()
+        if not path.is_relative_to(root_resolved):
+            raise BackupError(f"Refusing unsafe archive member path: {relative!r}")
         if not path.is_file():
             raise BackupError(f"Archive member listed in manifest is missing: {relative}")
         actual = _sha256_file(path)
