@@ -145,7 +145,7 @@ def test_unknown_tool_lists_the_supported_tools() -> None:
     result = runner.invoke(app, ["context", "export", "not-a-real-tool"])
 
     assert result.exit_code == 1
-    assert "Supported tools: claude-code, codex." in result.stderr
+    assert "Supported tools: claude-code, codex, copilot." in result.stderr
 
 
 def test_missing_session_is_a_clean_error(tmp_path: Path, monkeypatch) -> None:
