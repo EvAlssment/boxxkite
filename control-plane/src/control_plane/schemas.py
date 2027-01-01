@@ -288,6 +288,10 @@ class MemoryImportRelation(BaseModel):
 
 class MemoryImportMemory(MemoryCreateRequest):
     id: str | None = Field(default=None, max_length=36)
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+    superseded_at: datetime | None = None
+    superseded_by_id: str | None = Field(default=None, max_length=36)
 
 
 class MemoryProfileResponse(BaseModel):
