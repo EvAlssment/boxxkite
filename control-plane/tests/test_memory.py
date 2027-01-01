@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 import httpx
+import pytest
 
 from conftest import signup, signup_and_get_api_key
 from control_plane.memory_engine import extract_memories
@@ -196,6 +197,72 @@ async def test_memory_export_import_and_scope_isolation(client: httpx.AsyncClien
     assert imported.json()["memories"][0]["kind"] == "note"
     assert (await client.get("/v1/memory", params={"scope": "transfer"}, headers=headers)).json()
     assert (await client.get("/v1/memory", params={"scope": "imported"}, headers=headers)).json()
+
+
+@pytest.mark.parametrize("reverse_payload", [False, True])
+async def test_memory_export_import_preserves_current_fact(
+    client: httpx.AsyncClient, reverse_payload: bool
+):
+    source_key = await signup_and_get_api_key(client, "memory-source@example.com")
+    restore_key = await signup_and_get_api_key(client, "memory-restore@example.com")
+    source = {"Authorization": f"Bearer {source_key}"}
+    restored = {"Authorization": f"Bearer {restore_key}"}
+    old = "The deployment uses blue-green rollout."
+    current = "The deployment uses canary rollout."
+    for content in (old, current):
+        response = await client.post("/v1/memory", json={"content": content}, headers=source)
+        assert response.status_code == 201, response.text
+
+    before = await client.get("/v1/memory", headers=source)
+    assert [row["content"] for row in before.json()] == [current]
+    backup = await client.get("/v1/memory/export", headers=source)
+    assert backup.status_code == 200
+    payload = backup.json()
+    if reverse_payload:
+        payload["memories"].reverse()
+    response = await client.post("/v1/memory/import", json=payload, headers=restored)
+    assert response.status_code == 201, response.text
+
+    after = await client.get("/v1/memory", headers=restored)
+    assert [row["content"] for row in after.json()] == [current]
+    recalled = await client.get("/v1/memory/search", params={"q": "deployment"}, headers=restored)
+    assert [row["content"] for row in recalled.json()["memories"]] == [current]
+    versions = await client.get("/v1/memory", params={"include_superseded": True}, headers=restored)
+    by_content = {row["content"]: row for row in versions.json()}
+    assert by_content[old]["superseded_by_id"] == by_content[current]["id"]
+
+    def graph(export):
+        content = {row["id"]: row["content"] for row in export["memories"]}
+        return {
+            (content[edge["source_memory_id"]], edge["relation_type"], content[edge["target_memory_id"]])
+            for edge in export["relations"]
+        }
+
+    round_trip = await client.get("/v1/memory/export", headers=restored)
+    assert graph(round_trip.json()) == graph(payload) == {(current, "updates", old)}
+
+    def timeline(export):
+        return {
+            row["content"]: (row["created_at"], row["updated_at"], row["superseded_at"])
+            for row in export["memories"]
+        }
+
+    assert timeline(round_trip.json()) == timeline(payload)
+
+
+async def test_unversioned_memory_import_still_infers_updates(client: httpx.AsyncClient):
+    key = await signup_and_get_api_key(client, "memory-unversioned@example.com")
+    headers = {"Authorization": f"Bearer {key}"}
+    old = "The deployment uses blue-green rollout."
+    current = "The deployment uses canary rollout."
+    response = await client.post(
+        "/v1/memory/import",
+        json={"memories": [{"id": "first", "content": old}, {"id": "second", "content": current}]},
+        headers=headers,
+    )
+    assert response.status_code == 201, response.text
+    listed = await client.get("/v1/memory", headers=headers)
+    assert [row["content"] for row in listed.json()] == [current]
 
 
 async def test_memory_update_supersedes_old_fact_but_preserves_history(client: httpx.AsyncClient):
