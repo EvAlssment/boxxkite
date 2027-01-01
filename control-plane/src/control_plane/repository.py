@@ -2173,7 +2173,9 @@ class MemoryRepository:
         return await self._persist_embeddings(account_id=account_id, rows=rows)
 
     async def import_for_account(
-        self, *, account_id: str, memories: list[dict], relations: list[dict] | None = None
+        self, *, account_id: str, memories: list[dict],
+        relations: list[dict] | None = None,
+        versioned_ids: set[str] | None = None,
     ) -> list[MemoryRecord]:
         rows: list[MemoryRecord] = []
         id_map: dict[str, str] = {}
@@ -2197,6 +2199,20 @@ class MemoryRepository:
             rows.append(row)
             if memory.get("id"):
                 id_map[memory["id"]] = row.id
+        restored_ids: set[str] = set()
+        for memory, row in zip(memories, rows):
+            if versioned_ids and memory.get("id") in versioned_ids:
+                restored_ids.add(row.id)
+                if memory.get("created_at") is not None:
+                    row.created_at = _as_utc(memory["created_at"])
+                if memory.get("updated_at") is not None:
+                    row.updated_at = _as_utc(memory["updated_at"])
+                cutoff = memory["superseded_at"]
+                row.superseded_at = _as_utc(cutoff) if cutoff is not None else None
+                replacement = id_map.get(memory.get("superseded_by_id"))
+                row.superseded_by_id = (
+                    replacement if cutoff is not None and replacement != row.id else None
+                )
         for relation in relations or []:
             source_id = id_map.get(relation.get("source_memory_id"))
             target_id = id_map.get(relation.get("target_memory_id"))
@@ -2221,7 +2237,12 @@ class MemoryRepository:
                     )
                 )
         for row in {row.id: row for row in rows}.values():
-            await self._add_related_edges(account_id=account_id, row=row)
+            # The graph between exported rows is already in the backup. Running
+            # the classifier again would make import order look like history.
+            await self._add_related_edges(
+                account_id=account_id, row=row,
+                exclude_ids=restored_ids if row.id in restored_ids else None,
+            )
         await self.db.commit()
         return await self._persist_embeddings(account_id=account_id, rows=rows)
 
@@ -2290,18 +2311,18 @@ class MemoryRepository:
             "embedding_model_id": self.embedding_model_id,
         }
 
-    async def _add_related_edges(self, *, account_id: str, row: MemoryRecord) -> None:
-        result = await self.db.execute(
-            select(MemoryRecord)
-            .where(
-                MemoryRecord.account_id == account_id,
-                MemoryRecord.scope == row.scope,
-                MemoryRecord.id != row.id,
-                _memory_is_live(),
-            )
-            .order_by(MemoryRecord.updated_at.desc())
-            .limit(100)
+    async def _add_related_edges(
+        self, *, account_id: str, row: MemoryRecord, exclude_ids: set[str] | None = None
+    ) -> None:
+        query = select(MemoryRecord).where(
+            MemoryRecord.account_id == account_id,
+            MemoryRecord.scope == row.scope,
+            MemoryRecord.id != row.id,
+            _memory_is_live(),
         )
+        if exclude_ids:
+            query = query.where(MemoryRecord.id.not_in(exclude_ids))
+        result = await self.db.execute(query.order_by(MemoryRecord.updated_at.desc()).limit(100))
         others = result.scalars().all()
         entity_frequency: dict[str, int] = {}
         multiword_entity_tokens: set[str] = set()

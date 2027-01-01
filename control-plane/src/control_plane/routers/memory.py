@@ -149,6 +149,12 @@ async def import_memories(
     rows = await _repository(db).import_for_account(
         account_id=account.id,
         memories=[memory.model_dump() for memory in body.memories],
+        # An explicit null in an export means current; an ordinary import which
+        # omits the field still needs its relationships inferred.
+        versioned_ids={
+            memory.id for memory in body.memories
+            if memory.id is not None and "superseded_at" in memory.model_fields_set
+        },
         relations=[relation.model_dump() for relation in body.relations],
     )
     return MemoryIngestResponse(source_session_id=None, memories=[_memory_out(row) for row in rows])
