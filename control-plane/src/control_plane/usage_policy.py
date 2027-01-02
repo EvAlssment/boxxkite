@@ -597,6 +597,14 @@ class UsagePolicy:
                     session_id,
                     cleanup_exc,
                 )
+            try:
+                await self._sessions.delete_row(session_id)
+            except Exception as row_cleanup_exc:
+                logger.warning(
+                    "[UsagePolicy] failed to delete reservation row %s after row-update error: %s",
+                    session_id,
+                    row_cleanup_exc,
+                )
             raise
         row.pod_name = pod_name
 
