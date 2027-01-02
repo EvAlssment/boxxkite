@@ -551,15 +551,27 @@ class SandboxSessionRepository:
 
     async def mark_destroyed(
         self, *, session_id: str, duration_seconds: float, reason: str
-    ) -> None:
-        result = await self.db.execute(select(SandboxSession).where(SandboxSession.id == session_id))
-        row = result.scalar_one_or_none()
-        if row is None:
-            return
-        row.destroyed_at = _utcnow()
-        row.duration_seconds = duration_seconds
-        row.destroyed_reason = reason
+    ) -> bool:
+        """Atomically record session teardown metadata if not already destroyed.
+
+        Returns True when this call transitioned the row from active to
+        destroyed, False when the row does not exist or was already marked
+        destroyed by a concurrent caller (e.g. DELETE racing the reaper).
+        """
+        result = await self.db.execute(
+            update(SandboxSession)
+            .where(
+                SandboxSession.id == session_id,
+                SandboxSession.destroyed_at.is_(None),
+            )
+            .values(
+                destroyed_at=_utcnow(),
+                duration_seconds=duration_seconds,
+                destroyed_reason=reason,
+            )
+        )
         await self.db.commit()
+        return bool((result.rowcount or 0) > 0)
 
     async def sessions_created_since(self, *, account_id: str, since: datetime) -> list[SandboxSession]:
         """All sessions (active or destroyed) for this account with any
