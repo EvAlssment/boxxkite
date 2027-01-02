@@ -17,12 +17,13 @@ service that wrote them "are your own logs valid?").
 
 from __future__ import annotations
 
+from collections import defaultdict
 from datetime import datetime, timezone
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from boxxkite.audit import ChainRow, ChainVerificationResult, verify_chain_rows
+from boxxkite.audit import GENESIS_HASH, ChainRow, ChainVerificationResult, verify_chain_rows
 
 from .models_orm import ExecLogEntry
 
@@ -69,6 +70,57 @@ def _to_chain_row(row: ExecLogEntry) -> ChainRow:
     )
 
 
+def _order_session_rows_by_chain(rows: list[ExecLogEntry]) -> list[ExecLogEntry]:
+    """Order one session's rows by following `prev_hash` -> `row_hash` links
+    from `GENESIS_HASH` rather than relying on `(started_at, id)`.
+
+    Rows are chained at write time (when an operation finishes), so two
+    overlapping commands or two rows with tied `started_at` timestamps can
+    sit in a different order than `(started_at, id)`. Following the hash
+    links reconstructs the actual write order without changing the schema
+    or touching legacy unhashed rows.
+
+    Any forks (two rows sharing the same `prev_hash`) are placed adjacent
+    so `verify_chain_rows` reports the duplicate link immediately, and any
+    unreachable rows (deleted predecessor, corrupted `prev_hash`, or cycle)
+    are appended in their original `(started_at, id)` order so
+    `verify_chain_rows` still catches and reports them.
+    """
+    unhashed: list[ExecLogEntry] = []
+    by_prev: dict[str | None, list[ExecLogEntry]] = defaultdict(list)
+    chained: list[ExecLogEntry] = []
+
+    for row in rows:
+        if row.row_hash is None:
+            unhashed.append(row)
+        else:
+            chained.append(row)
+            by_prev[row.prev_hash].append(row)
+
+    ordered: list[ExecLogEntry] = list(unhashed)
+    visited: set[str] = set()
+    cursor: str | None = GENESIS_HASH
+
+    while True:
+        children = [r for r in by_prev.get(cursor, ()) if r.id not in visited]
+        if not children:
+            break
+        first = children[0]
+        ordered.append(first)
+        visited.add(first.id)
+        for fork in children[1:]:
+            ordered.append(fork)
+            visited.add(fork.id)
+        cursor = first.row_hash
+
+    for row in chained:
+        if row.id not in visited:
+            ordered.append(row)
+            visited.add(row.id)
+
+    return ordered
+
+
 async def verify_exec_log_chain(
     db: AsyncSession, *, session_id: str | None = None
 ) -> ChainVerificationResult:
@@ -84,4 +136,13 @@ async def verify_exec_log_chain(
     query = query.order_by(ExecLogEntry.session_id, ExecLogEntry.started_at, ExecLogEntry.id)
     result = await db.execute(query)
     rows = result.scalars().all()
-    return verify_chain_rows([_to_chain_row(row) for row in rows])
+
+    grouped: dict[str, list[ExecLogEntry]] = defaultdict(list)
+    for row in rows:
+        grouped[row.session_id].append(row)
+
+    ordered_rows: list[ExecLogEntry] = []
+    for session_rows in grouped.values():
+        ordered_rows.extend(_order_session_rows_by_chain(session_rows))
+
+    return verify_chain_rows([_to_chain_row(row) for row in ordered_rows])

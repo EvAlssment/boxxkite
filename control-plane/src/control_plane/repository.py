@@ -21,6 +21,7 @@ from sqlalchemy import case, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from boxxkite.audit import GENESIS_HASH, compute_row_hash
 
@@ -962,14 +963,33 @@ class ExecLogEntryRepository:
         return list(result.scalars().all())
 
     async def _last_chained_row_hash(self, session_id: str) -> str:
-        """The most recent *chained* row's hash for this session, or the
+        """The tip row's hash for this session's chain (the chained row whose
+        `row_hash` is not referenced as any other row's `prev_hash`), or the
         genesis constant if none exists yet (either no prior rows, or only
         pre-hash-chaining legacy rows with row_hash IS NULL) --
-        docs/TAMPER-EVIDENT-AUDIT-DESIGN.md §4/§6. Covered by the existing
-        `ix_exec_log_entries_session_started` index."""
+        docs/TAMPER-EVIDENT-AUDIT-DESIGN.md §4/§6.
+
+        Finding the tip via `prev_hash` rather than ordering by
+        `(started_at, id)` keeps writes chained in insertion order even when
+        commands overlap (a longer command starts earlier but finishes later)
+        or share the same `started_at` timestamp on a coarse clock.
+        """
+        child = aliased(ExecLogEntry)
+        has_successor = (
+            select(1)
+            .where(
+                child.session_id == session_id,
+                child.prev_hash == ExecLogEntry.row_hash,
+            )
+            .exists()
+        )
         result = await self.db.execute(
             select(ExecLogEntry.row_hash)
-            .where(ExecLogEntry.session_id == session_id, ExecLogEntry.row_hash.isnot(None))
+            .where(
+                ExecLogEntry.session_id == session_id,
+                ExecLogEntry.row_hash.isnot(None),
+                ~has_successor,
+            )
             .order_by(ExecLogEntry.started_at.desc(), ExecLogEntry.id.desc())
             .limit(1)
         )
