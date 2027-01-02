@@ -640,16 +640,15 @@ class UsagePolicy:
         if created_at.tzinfo is None:
             created_at = created_at.replace(tzinfo=timezone.utc)
         duration_seconds = max(0.0, (now - created_at).total_seconds())
-        await self._sessions.mark_destroyed(
+        marked = await self._sessions.mark_destroyed(
             session_id=row.id, duration_seconds=duration_seconds, reason=reason
         )
+        if not marked:
+            return
 
-        # Fired regardless of whether SandboxManager.destroy_session above
-        # succeeded or merely logged a warning -- from the account's
-        # perspective the session IS gone either way (mark_destroyed already
-        # ran), and this single call site covers both caller-initiated
-        # DELETE and the reaper's own forced teardown (reaper.py calls this
-        # same method) -- see this module's docstring.
+        # Fired only by the caller that actually transitioned the row to
+        # destroyed, so concurrent DELETE / reaper teardowns do not emit
+        # duplicate "sandbox.destroyed" webhooks or overwrite teardown fields.
         await _fire_webhook_event(
             self._sessions.db,
             account_id=row.account_id,
